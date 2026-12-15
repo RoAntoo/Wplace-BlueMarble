@@ -56,6 +56,11 @@ const spyCodeInjection = () => {
 
     return async function(...args) {
 
+      // MapLibre fetches a Request. The eyedropper calls fetch(url, {}) while its cursor is active.
+      const directTileRead = typeof args[0] === 'string' && /\/tiles?\/\d+\/\d+\.png(?:[?#]|$)/.test(args[0]);
+      const forColorPicker = directTileRead && !Object.keys(args[1] ?? {}).length
+        && document.querySelector('#map canvas.maplibregl-canvas')?.style.cursor === 'var(--cursor-color-picker)';
+
       // Attempts to make a fetch request
       let response = undefined;
       try {
@@ -66,6 +71,8 @@ const spyCodeInjection = () => {
         throw exception; // There was no response, so we can't `return` anything expected.
         // The exception will spread up through all layers (the stack) of all fetch hooks, since a Promise is expected to be returned.
       }
+
+      if (directTileRead && (!forColorPicker || !response.ok)) {return response;}
 
       const cloned = response.clone(); // Makes a copy of the response
       
@@ -210,6 +217,7 @@ const spyCodeInjection = () => {
                 source: 'blue-marble',
                 endpoint: endpointName,
                 eventNameUUID: responseNameUUID,
+                forColorPicker: forColorPicker,
                 blobID: blobUUID,
                 blobData: blob,
                 blink: blink,

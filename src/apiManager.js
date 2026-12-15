@@ -229,7 +229,7 @@ export default class ApiManager {
           try {
 
             // Draws the templates on the tile blob
-            const templateBlob = await this.templateManager.drawTemplateOnTile(blobData, tileCoordsTile);
+            const templateBlob = await this.templateManager.drawTemplateOnTile(blobData, tileCoordsTile, data['forColorPicker']);
             console.debug(`%c${this.name}%c: Finished drawing templates on tile blob (%c${blobUUID}%c) in %c${(Date.now() - timer) / 1000}%c seconds!`, consoleCSS.BLUE, consoleCSS.RESET, consoleCSS.CYAN, consoleCSS.RESET, consoleCSS.CYAN, consoleCSS.RESET);
 
             // Sends a message on the window, which contains the processed tile blob.
