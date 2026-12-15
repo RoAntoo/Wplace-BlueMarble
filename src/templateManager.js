@@ -462,21 +462,22 @@ export default class TemplateManager {
    * This method handles the rendering of template overlays on individual tiles.
    * @param {File} tileBlob - The pixels that are placed on a tile
    * @param {Array<number>} tileCoords - The tile coordinates [x, y]
+   * @param {boolean} [forColorPicker=false] - Render one sample per map pixel for Wplace's eyedropper
    * @since 0.65.77
    */
-  async drawTemplateOnTile(tileBlob, tileCoords) {
+  async drawTemplateOnTile(tileBlob, tileCoords, forColorPicker = false) {
 
     // Returns early if no templates should be drawn
     if (!this.templatesShouldBeDrawn) {return tileBlob;}
 
-    const drawSize = this.tileSize * this.drawMult; // Calculate draw multiplier for scaling
+    const drawSize = forColorPicker ? this.tileSize : this.tileSize * this.drawMult;
 
     // Format tile coordinates with proper padding for consistent lookup
     tileCoords = tileCoords[0].toString().padStart(4, '0') + ',' + tileCoords[1].toString().padStart(4, '0');
 
     console.debug(`%c${this.name}%c: Searching for templates in tile: "%c${tileCoords}%c"`, consoleCSS.BLUE, consoleCSS.RESET, consoleCSS.CYAN, consoleCSS.RESET);
 
-    const templateArray = this.templatesArray; // Stores a copy for sorting
+    const templateArray = forColorPicker ? this.templatesArray.filter(template => template?.chunked) : this.templatesArray;
     console.debug(`%c${this.name}%c: %ctemplateArray%c before sorting: `, consoleCSS.BLUE, consoleCSS.RESET, consoleCSS.MAGENTA, consoleCSS.RESET, templateArray);
 
     // Sorts the array of Template class instances. 0 = first = lowest draw priority
@@ -509,14 +510,16 @@ export default class TemplateManager {
 
         return matchingTileBlobs?.[0];
       })
-    .filter(Boolean);
+    .filter(forColorPicker ? template => template?.bitmap && template.chunked32 : Boolean);
 
     console.debug(`%c${this.name}%c: Templates to draw on tile "%c${tileCoords}%c": `, consoleCSS.BLUE, consoleCSS.RESET, consoleCSS.CYAN, consoleCSS.RESET, templatesToDraw);
 
     const templateCount = templatesToDraw?.length || 0; // Number of templates to draw on this tile
     console.debug(`%c${this.name}%c: %ctemplateCount%c = %c${templateCount}%c`, consoleCSS.BLUE, consoleCSS.RESET, consoleCSS.MAGENTA, consoleCSS.RESET, consoleCSS.CYAN, consoleCSS.RESET);
 
-    if (templateCount > 0) {
+    if (forColorPicker) {
+      if (!templateCount) {return tileBlob;}
+    } else if (templateCount > 0) {
       
       // Calculate total pixel count for templates actively being displayed in this tile
       const totalPixels = templateArray
@@ -561,6 +564,13 @@ export default class TemplateManager {
 
     const tileBeforeTemplates = context.getImageData(0, 0, drawSize, drawSize);
     const tileBeforeTemplates32 = new Uint32Array(tileBeforeTemplates.data.buffer);
+
+    // Wplace samples the PNG in map pixels, before display scaling and highlights.
+    if (forColorPicker) {
+      this.#applyPickerColors(tileBeforeTemplates32, templatesToDraw);
+      context.putImageData(tileBeforeTemplates, 0, 0);
+      return canvas.convertToBlob({ type: 'image/png' });
+    }
 
     // Obtains the highlight pattern
     const highlightPattern = this.settingsManager?.userSettings?.highlight || [[2, 0, 0]];
@@ -655,6 +665,49 @@ export default class TemplateManager {
     }
 
     return await canvas.convertToBlob({ type: 'image/png' });
+  }
+
+  /** Composites the centers of the original template dots in display order.
+   * Wplace maps the resulting RGB to its palette and checks color ownership.
+   * @param {Uint32Array} tile - The map pixels at native tile resolution
+   * @param {Array} templates - The sorted chunks for this tile
+   */
+  #applyPickerColors(tile, templates) {
+    const scale = this.drawMult;
+    const center = Math.floor(scale / 2);
+    const mapPixels = templates.length > 1 ? tile.slice() : tile;
+    const colors = new Map();
+
+    // Use exact palette RGB even when the template only matches within tolerance.
+    for (const { id, rgb: [r, g, b] } of this.paletteBM.palette) {
+      if (id > 0) {colors.set(id, 0xFF000000 | (b << 16) | (g << 8) | r);}
+      if (id === -1) {colors.set(id, 0);} // Explicit Erased (#deface), unlike a transparent gap
+    }
+
+    for (const { bitmap, chunked32, pixelCoords } of templates) {
+      const [left, top] = pixelCoords.map(Number);
+      if (!Number.isInteger(left) || !Number.isInteger(top) || left < 0 || top < 0) {continue;}
+      const width = Math.min(Math.floor(bitmap.width / scale), this.tileSize - left);
+      const height = Math.min(Math.floor(bitmap.height / scale), this.tileSize - top);
+
+      for (let y = 0; y < height; y++) {
+        const row = (y * scale + center) * bitmap.width;
+        for (let x = 0; x < width; x++) {
+          const pixel = chunked32[row + x * scale + center];
+          if (!(pixel >>> 24)) {continue;}
+
+          const id = this.paletteBM.LUT.get(pixel) ?? -2;
+          const index = (top + y) * this.tileSize + left + x;
+          if (this.shouldFilterColor.get(id)) {
+            // The display filter draws the original map pixel over lower layers, except for Erased.
+            if (id !== -1 && mapPixels[index]) {tile[index] = mapPixels[index];}
+          } else {
+            // Unknown colors fall back to the map, even over another template.
+            tile[index] = colors.get(id) ?? mapPixels[index];
+          }
+        }
+      }
+    }
   }
 
   /** Imports the JSON object, and appends it to any JSON object already loaded

@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Testing Blue Marble #528</title>
+<!-- Run npm run build, then open this file in Chrome. No account or extension needed. -->
+<div id="map"><canvas class="maplibregl-canvas" style="cursor: var(--cursor-color-picker)"></canvas></div>
+<pre></pre>
+<script>
+  // Stub Tampermonkey storage and the tile server. Use the built userscript and real PNGs.
+  const red = '#ed1c24', white = '#ffffff', black = '#000000', clear = '#00000000';
+  function png(width, height, pixels) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    for (const [x, y, color] of pixels) {
+      context.fillStyle = color;
+      context.fillRect(x, y, 1, 1);
+    }
+    return canvas.toDataURL().split(',')[1];
+  }
+
+  const tileURL = 'https://example.invalid/files/s0/tiles/12/34.png';
+  const tile = png(1000, 1000, [[642, 358, white], [643, 358, black], [650, 358, white],
+    [641, 359, white], [642, 359, black], [643, 359, white]]);
+  window.fetch = async () => new Response(Uint8Array.fromBase64(tile), {headers: {'content-type': 'image/png'}});
+  const GM_info = {script: {name: 'Blue Marble', version: '0.96.0'}};
+  const storage = {
+    bmUserSettings: {telemetry: 1, filter: '!!!!!!!!!c!!!!!'}, // Hide Deep Red (ID 6)
+    bmTemplates: {whoami: 'BlueMarble', schemaVersion: '2.0.0', templates: {
+      '2 upper': {tiles: {'0012,0034,641,358': png(15, 6, [
+        [1, 1, red], [4, 1, red], [10, 1, black],
+        [1, 4, '#deface'], [4, 4, '#600018'], [7, 4, '#123456'], [10, 4, '#ed1d24'], [13, 4, '#cdc59e']
+      ])}},
+      '1 lower': {tiles: {'0012,0034,642,358': png(12, 6, [
+        [7, 1, white], [10, 1, white], [1, 4, white], [4, 4, black]
+      ])}},
+      '3 edge': {tiles: {'0012,0034,999,998': png(6, 3, [[1, 1, black], [4, 1, red]])}}
+    }}
+  };
+  const GM = {getValue: async key => JSON.stringify(storage[key]), setValue: async () => {}};
+</script>
+<script src="../dist/BlueMarble-Standalone.user.js"></script>
+<script>
+  // MapLibre fetches a Request. Wplace's picker reads the URL and indexes the decoded tile by x,y.
+  async function read(request) {
+    const response = request instanceof Request ? await fetch(request) : await fetch(request, {});
+    const bitmap = await createImageBitmap(new Blob([await response.arrayBuffer()], {type: 'image/png'}));
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', {willReadFrequently: true});
+    context.drawImage(bitmap, 0, 0);
+    const pixel = (x, y) => '#' + new Uint8Array(context.getImageData(x, y, 1, 1).data.buffer).toHex();
+    return {width: bitmap.width, pixel};
+  }
+
+  async function run() {
+    const result = document.querySelector('pre');
+    let failures = 0;
+    function check(label, actual, expected) {
+      const ok = actual === expected;
+      result.textContent += (ok ? 'PASS ' : 'FAIL ') + label + ' → ' + actual + (ok ? '' : ' expected ' + expected) + '\n';
+      if (!ok) {failures++;}
+    }
+
+    const display = await read(new Request(tileURL));
+    check('display width', display.width, 3000);
+    check('display center', display.pixel(641 * 3 + 1, 358 * 3 + 1), red + 'ff');
+    check('filtered display pixel', display.pixel(642 * 3 + 1, 359 * 3 + 1), black + 'ff');
+    const picker = await read(tileURL);
+    check('picker width', picker.width, 1000);
+    check('empty map', picker.pixel(641, 358), red + 'ff');
+    check('painted map', picker.pixel(642, 358), red + 'ff');
+    check('transparent template', picker.pixel(643, 358), black + 'ff');
+    check('top template', picker.pixel(644, 358), black + 'ff');
+    check('lower template', picker.pixel(645, 358), white + 'ff');
+    check('outside template', picker.pixel(650, 358), white + 'ff');
+    check('explicit Erased', picker.pixel(641, 359), clear);
+    check('filtered color', picker.pixel(642, 359), black + 'ff');
+    check('unknown color', picker.pixel(643, 359), white + 'ff');
+    check('palette tolerance', picker.pixel(644, 359), red + 'ff');
+    check('premium color', picker.pixel(645, 359), '#cdc59eff');
+    check('tile edge', picker.pixel(999, 998), black + 'ff');
+    check('no row wrap', picker.pixel(0, 999), clear);
+    check('unrelated tile', (await read(tileURL.replace('34.png', '35.png'))).pixel(641, 358), clear);
+    document.querySelector('#map canvas').style.cursor = 'var(--cursor-pencil)';
+    check('ordinary tile read', (await read(tileURL)).pixel(642, 358), white + 'ff');
+    document.querySelector('#map canvas').style.cursor = 'var(--cursor-color-picker)';
+    document.querySelector('[data-button-status="shown"]').click();
+    check('disabled', (await read(tileURL)).pixel(642, 358), white + 'ff');
+    document.title = failures ? 'FAIL' : 'PASS';
+  }
+
+  // Template import is asynchronous. Wait for the main window to finish loading.
+  const observer = new MutationObserver(() => {
+    if (!document.querySelector('[data-button-status="shown"]')) {return;}
+    observer.disconnect();
+    run().catch(error => { document.title = 'FAIL'; throw error; });
+  });
+  observer.observe(document.body, {childList: true, subtree: true});
+</script>
